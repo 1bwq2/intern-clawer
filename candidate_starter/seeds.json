@@ -1,8 +1,7 @@
 [
   {
-    "category_id": "demo-dresses",
-    "category_name": "Dresses",
-    "category_url": "https://example.test/collections/dresses",
-    "fixture": "examples/fixtures/category.html"
+    "category_id": "katespade-home",
+    "category_name": "kate spade new york",
+    "category_url": "https://www.katespade.com/"
   }
 ]
