@@ -39,7 +39,25 @@ class CandidateSpider(BaseSpider):
     ]
 
     def iter_category_seeds(self, input_seeds):
-        return input_seeds
+        """Expand each category API seed into page seeds using totalPages."""
+        expanded = []
+        for seed in input_seeds:
+            if seed.get("fixture"):
+                expanded.append(seed)
+                continue
+            try:
+                resp = self.fetch_seed(seed)
+                page_data = json.loads(resp.text).get("pageData") or {}
+                total_pages = int(page_data.get("totalPages") or 1)
+            except Exception:
+                expanded.append(seed)
+                continue
+            base = (seed.get("category_url") or seed.get("list_url") or "").split("?")[0]
+            for page_no in range(1, total_pages + 1):
+                page_seed = dict(seed)
+                page_seed["category_url"] = f"{base}?page={page_no}"
+                expanded.append(page_seed)
+        return expanded
 
     def fetch_seed(self, seed):
         """Random UA, delay and retry; keeps fixture support."""
@@ -50,6 +68,8 @@ class CandidateSpider(BaseSpider):
             raise ValueError("seed must contain category_url, list_url, product_url, or fixture")
         headers = dict(self.default_headers)
         headers["user-agent"] = random.choice(self.user_agents)
+        # Akamai serves JSON for /api/ detail pages only with the product page as referer
+        headers["referer"] = seed.get("page_url") or "https://www.katespade.com/"
         last_error = None
         for attempt in range(self.max_retries):
             if attempt:
@@ -82,25 +102,32 @@ class CandidateSpider(BaseSpider):
             if not master_id or not rel:
                 continue
             slug = rel.split("/products/")[-1].split("/")[0]
-            detail_url = f"https://www.katespade.com/products/{slug}/{master_id}.html"
+            html_url = f"https://www.katespade.com/products/{slug}/{master_id}.html"
+            api_url = f"https://www.katespade.com/api/products/{slug}/{master_id}.html"
             default_variant = product.get("defaultVariant") or {}
             prices = default_variant.get("prices") or {}
             media = product.get("media") or {}
             colors = product.get("colors") or []
+            media_urls = [item.get("src") for item in media.get("full") or [] if item.get("src")]
             results.append(
                 {
                     "product_id": master_id,
-                    "product_url": detail_url,
+                    "product_url": api_url,
+                    "page_url": html_url,
                     "product_name": product.get("name") or master_id,
                     "category_id": seed.get("category_id", ""),
                     "category_name": seed.get("category_name", ""),
                     "list_price": prices.get("currentPrice"),
-                    "media": media.get("full") or [],
+                    "media": media_urls,
                     "colors": [
                         {
                             "id": color.get("id"),
                             "text": color.get("text"),
-                            "media": (color.get("media") or {}).get("full") or [],
+                            "media": [
+                                item.get("src")
+                                for item in (color.get("media") or {}).get("full") or []
+                                if item.get("src")
+                            ],
                         }
                         for color in colors
                     ],
@@ -118,10 +145,12 @@ class CandidateSpider(BaseSpider):
                 continue
             seen.add(rel)
             product_id = match.group(2)
+            slug = match.group(1)
             results.append(
                 {
                     "product_id": product_id,
-                    "product_url": "https://www.katespade.com" + rel,
+                    "product_url": f"https://www.katespade.com/api/products/{slug}/{product_id}.html",
+                    "page_url": "https://www.katespade.com" + rel,
                     "product_name": product_id,
                 }
             )
@@ -135,7 +164,7 @@ class CandidateSpider(BaseSpider):
         master_id = page.get("masterId") or group.get("masterId") or seed.get("product_id")
         title = page.get("name") or seed.get("product_name") or str(master_id)
         canonical = (page.get("canonicals") or {}).get("default") or ""
-        detail_url = canonical or self._detail_url(seed.get("product_url") or "", master_id)
+        detail_url = canonical or seed.get("page_url") or self._detail_url(seed.get("product_url") or "", master_id)
 
         images = self._group_images(group.get("imageGroups"))
         if not images:
@@ -224,18 +253,19 @@ class CandidateSpider(BaseSpider):
     def _to_cents(value):
         if value is None or isinstance(value, bool):
             return None
-        if isinstance(value, (int, float)):
-            return int(value)
         try:
-            return int(value)
+            # site prices are dollars (e.g. 128 -> $128.00), convert to cents
+            return int(round(float(value) * 100))
         except (TypeError, ValueError):
             return money_to_cents(value)
 
     @staticmethod
     def _stock_status(group):
         availability = (group.get("offers") or {}).get("availability") or ""
-        if availability:
-            return "InStock" if availability.lower() == "instock" else "OutOfStock"
+        if "outofstock" in availability.lower():
+            return "OutOfStock"
+        if "instock" in availability.lower():
+            return "InStock"
         if group.get("orderable") is False:
             return "OutOfStock"
         return "InStock"
@@ -313,11 +343,20 @@ class CandidateSpider(BaseSpider):
         fallback_skc = skc_records[0]["skc_id"] if skc_records else ""
         records = []
         variants = page.get("variant") or []
-        if variants:
-            for variant in variants:
-                sku_id = variant.get("id")
-                if not sku_id:
-                    continue
+        variants_by_id = {variant.get("id"): variant for variant in variants if variant.get("id")}
+        assigned = group.get("variantsAssigned") or []
+        if assigned:
+            sku_ids = assigned
+        else:
+            group_colors = set(color_to_skc.keys())
+            sku_ids = [
+                variant.get("id")
+                for variant in variants
+                if str((variant.get("variationValues") or {}).get("color") or "") in group_colors
+            ]
+        for sku_id in sku_ids:
+            variant = variants_by_id.get(sku_id) or {}
+            if variant:
                 values = variant.get("variationValues") or {}
                 color_id = str(values.get("color") or "")
                 skc_id = color_to_skc.get(color_id, fallback_skc)
@@ -331,33 +370,37 @@ class CandidateSpider(BaseSpider):
                 variant_price, variant_through, variant_currency = self._variant_price(
                     variant, price, through, currency
                 )
-                records.append(
-                    {
-                        "spu_id": str(master_id),
-                        "skc_id": skc_id,
-                        "sku_id": str(sku_id),
-                        "sku_size": size,
-                        "sku_image_url": skc_image,
-                        "sku_discounted_price": variant_price,
-                        "sku_currency_unit": variant_currency,
-                        "sku_product_title": title,
-                        "sku_through_price": variant_through,
-                        "sku_stock_status": self._stock_status(variant),
-                        "sku_stock_count": "",
-                        "sku_attrs": [
-                            {"name": "color", "value": color_id},
-                            {"name": "size", "value": size},
-                        ],
-                    }
-                )
-        else:
-            assigned = group.get("variantsAssigned") or []
-            sku_id = assigned[0] if assigned else f"{master_id}-default"
+                stock = self._stock_status(variant)
+            else:
+                skc_id = fallback_skc
+                skc_image = skc_records[0]["skc_main_image_url"] if skc_records else ""
+                size = "no size"
+                variant_price, variant_through, variant_currency = price, through, currency
+                stock = self._stock_status(group)
+            records.append(
+                {
+                    "spu_id": str(master_id),
+                    "skc_id": skc_id,
+                    "sku_id": str(sku_id),
+                    "sku_size": size,
+                    "sku_image_url": skc_image,
+                    "sku_discounted_price": variant_price,
+                    "sku_currency_unit": variant_currency,
+                    "sku_product_title": title,
+                    "sku_through_price": variant_through,
+                    "sku_stock_status": stock,
+                    "sku_stock_count": "",
+                    "sku_attrs": [
+                        {"name": "size", "value": size},
+                    ],
+                }
+            )
+        if not records:
             records.append(
                 {
                     "spu_id": str(master_id),
                     "skc_id": fallback_skc,
-                    "sku_id": str(sku_id),
+                    "sku_id": f"{master_id}-default",
                     "sku_size": "no size",
                     "sku_image_url": skc_records[0]["skc_main_image_url"] if skc_records else "",
                     "sku_discounted_price": price,
