@@ -1,8 +1,12 @@
 [
   {
-    "category_id": "demo-dresses",
-    "category_name": "Dresses",
-    "category_url": "https://example.test/collections/dresses",
-    "fixture": "examples/fixtures/category.html"
+    "category_id": "ks-earrings",
+    "category_name": "Earrings",
+    "category_url": "https://www.katespade.com/api/shop/jewelry/earrings/view-all"
+  },
+  {
+    "category_id": "ks-handbags",
+    "category_name": "Handbags",
+    "category_url": "https://www.katespade.com/api/shop/handbags/view-all"
   }
 ]
