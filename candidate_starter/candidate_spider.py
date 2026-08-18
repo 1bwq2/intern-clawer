@@ -1,7 +1,7 @@
 import json
 import re
 import time
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode
 
 from framework import BaseSpider, CrawlResult
 from framework.models import money_to_cents
@@ -13,6 +13,8 @@ from framework.models import money_to_cents
 # www.katespade.cn）。两个域名是同一品牌的商城前端（Next.js），商品数据均由
 # ec-api.katespade.cn 的 JSON API 提供。本爬虫以 seeds.json 中的首页为入口，
 # 拉取站内导航生成类目种子，再通过列表/详情 API 产出 SPU/SKC/SKU 三层数据。
+# 类目页/详情页 URL 统一使用数据后端 www.katespade.cn，避免运行环境网络差异
+# 导致入口重定向目标不同而采集失败。
 
 API_HOST = "https://ec-api.katespade.cn"
 APP_CODE = "694f99b0ff5911ed8c1b2984ccd44350"  # 前端 JS 中公开的 appCode，请求头 x-ma-c
@@ -46,13 +48,11 @@ class CandidateSpider(BaseSpider):
     def iter_category_seeds(self, input_seeds):
         seeds = list(input_seeds or [])
         if seeds:
+            # 入口确认：seeds.json 给的首页（当前网络下 .com 会 302 到 .cn）。
+            # 仅做入口校验，不以此决定采集 host，类目/详情 URL 固定走数据后端。
             entry_url = seeds[0].get("category_url") or "https://www.katespade.com/"
             try:
-                resp = self.http.get(entry_url, headers=self.default_headers, timeout=self.timeout)
-                if resp.status_code == 200:
-                    parsed = urlparse(resp.url)
-                    if parsed.hostname:
-                        self.site_host = parsed.hostname
+                self.http.get(entry_url, headers=self.default_headers, timeout=self.timeout)
             except Exception:
                 pass
 
