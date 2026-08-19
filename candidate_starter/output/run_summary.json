@@ -1,11 +1,11 @@
 {
-  "platform": "katespade_cn",
-  "version": "20260817 23:07",
-  "category_seed_count": 7,
-  "product_seed_count": 776,
-  "success_count": 776,
+  "platform": "katespade_us",
+  "version": "20260819 00:30",
+  "category_seed_count": 1,
+  "product_seed_count": 1181,
+  "success_count": 1181,
   "failed_count": 0,
-  "spu_count": 776,
-  "skc_count": 776,
-  "sku_count": 1350
+  "spu_count": 1181,
+  "skc_count": 8730,
+  "sku_count": 17479
 }
